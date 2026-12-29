@@ -6,7 +6,7 @@ function show(text, kind = "", el = statusEl) {
 }
 
 function appsScript() {
-  return `// VTOP Auto Login - returns the newest VTOP login OTP from this Gmail.
+  return `// VTOPtimize - returns the newest VTOP login OTP from this Gmail.
 
 function doGet(e) {
   var threads = GmailApp.search('from:noreply.sdc@vitap.ac.in subject:"VTOP Login OTP" newer_than:1d', 0, 5);
@@ -17,7 +17,9 @@ function doGet(e) {
       var time = m.getDate().getTime();
       if (time < since - 20000) return;
       var text = m.getPlainBody();
-      var match = /One-Time Password\\D{0,20}(\\d{6})/i.exec(text) || /\\b(\\d{6})\\b/.exec(text);
+      // The code can mix letters, digits and symbols, so take the whole word after the label.
+      var match = /Your One-Time Password\\s+(\\S{4,16})\\s+(?:⏱|Expires)/i.exec(text) ||
+        /One-Time Password\\s*(?:is\\b)?\\s*:?\\s*(\\S{4,16})/i.exec(text) || /\\b(\\d{6})\\b/.exec(text);
       if (match && (!best || time > best.time)) best = { otp: match[1], time: time };
     });
   });
@@ -33,39 +35,95 @@ async function detectMethod() {
   return (res && res.ok && res.method) || "script";
 }
 
-// --- load saved values ---
+// --- your login: first time = a sign-in form, afterwards = a list of settings ---
+const $ = (id) => document.getElementById(id);
+
 async function load() {
   const saved = await chrome.storage.local.get([
-    "username", "password", "autoLogin", "otpUrl",
+    "username", "password", "passwordSavedAt", "autoLogin", "otpUrl",
     "gmailAddress", "clientId", "clientSecret",
   ]);
-  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ""; };
-  setVal("username", saved.username);
-  setVal("password", saved.password);
-  setVal("otpUrl", saved.otpUrl);
-  setVal("gmailAddress", saved.gmailAddress);
-  setVal("clientId", saved.clientId);
-  setVal("clientSecret", saved.clientSecret);
-  document.getElementById("autoLogin").checked = saved.autoLogin !== false;
+  for (const id of ["otpUrl", "gmailAddress", "clientId", "clientSecret"]) $(id).value = saved[id] || "";
+  $("autoLogin").checked = saved.autoLogin !== false;
+  const ready = !!(saved.username && saved.password);
+  $("firstRun").hidden = ready;
+  $("settings").hidden = !ready;
+  if (!ready) $("username").value = saved.username || "";
+  $("usernameInfo").textContent = saved.username || "";
+  $("passwordInfo").textContent = passwordAge(saved.passwordSavedAt);
+  return ready;
 }
 
-// --- save ---
-async function saveLogin() {
-  const data = {
-    username: document.getElementById("username").value.trim(),
-    password: document.getElementById("password").value.trim(),
-    autoLogin: document.getElementById("autoLogin").checked,
-  };
-  await chrome.storage.local.set(data);
-  show("Login saved.", "ok");
+function passwordAge(savedAt) {
+  if (!savedAt) return "Saved";
+  const days = Math.floor((Date.now() - savedAt) / 86400000);
+  return "Changed " + (days < 1 ? "today" : days === 1 ? "yesterday" : days + " days ago");
 }
+
+const savePassword = (password) =>
+  chrome.storage.local.set({ password, passwordSavedAt: Date.now() })
+    .then(() => chrome.storage.local.remove("maybePassword")); // what you type here beats anything noticed on VTOP
+
+$("firstRun").onsubmit = async (e) => {
+  e.preventDefault();
+  const username = $("username").value.trim(), password = $("password").value.trim();
+  if (!username || !password) {
+    $("firstStatus").textContent = username ? "Enter your password." : "Enter your registration number.";
+    $(username ? "password" : "username").focus();
+    return;
+  }
+  await chrome.storage.local.set({ username });
+  await savePassword(password);
+  $("password").value = "";
+  await load();
+  await chrome.runtime.sendMessage({ type: "openVtop" });
+};
+
+// "Change" swaps a row for its text box; Save and Cancel swap it back.
+function editRow(id, on, message = "") {
+  const row = $(id), form = row.querySelector(".edit"), box = form.querySelector("input");
+  row.querySelector(".view").hidden = on;
+  form.hidden = !on;
+  show(message, message ? "bad" : "", form.querySelector(".status"));
+  box.value = on && id === "usernameRow" ? $("usernameInfo").textContent : "";
+  hidePasswords();
+  if (on) box.focus();
+}
+document.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => editRow(b.dataset.edit, true)));
+document.querySelectorAll("[data-cancel]").forEach((b) => (b.onclick = () => {
+  editRow(b.dataset.cancel, false);
+  $(b.dataset.cancel).querySelector("[data-edit]").focus();
+}));
+
+for (const [id, empty, save] of [
+  ["passwordRow", "Type your new password.", savePassword],
+  ["usernameRow", "Type your registration number.", (username) => chrome.storage.local.set({ username })],
+]) {
+  $(id).querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const value = $(id).querySelector(".edit input").value.trim();
+    if (!value) return show(empty, "bad", $(id).querySelector(".edit .status"));
+    await save(value);
+    await load();
+    editRow(id, false);
+    if (id === "passwordRow") $("passwordInfo").textContent = "New password saved";
+    $(id).querySelector("[data-edit]").focus();
+  };
+}
+
+document.querySelectorAll("[data-show]").forEach((b) => (b.onclick = () => {
+  const box = $(b.dataset.show), hidden = box.type === "password";
+  box.type = hidden ? "text" : "password";
+  b.textContent = hidden ? "Hide" : "Show";
+}));
+function hidePasswords() {
+  document.querySelectorAll("[data-show]").forEach((b) => { $(b.dataset.show).type = "password"; b.textContent = "Show"; });
+}
+
+$("autoLogin").onchange = (e) => chrome.storage.local.set({ autoLogin: e.target.checked });
 
 async function saveAll() {
-  const data = {
-    username: document.getElementById("username").value.trim(),
-    password: document.getElementById("password").value.trim(),
-    autoLogin: document.getElementById("autoLogin").checked,
-  };
+  const data = {}; // only the backup OTP settings; the login has its own Save button
   const otpUrlEl = document.getElementById("otpUrl");
   if (otpUrlEl) data.otpUrl = otpUrlEl.value.trim();
   const gmailEl = document.getElementById("gmailAddress");
@@ -95,7 +153,8 @@ async function refreshStatus() {
     show("Click 'Connect Gmail' to link your college email.");
   } else {
     const { otpUrl } = await chrome.storage.local.get("otpUrl");
-    if (otpUrl) show("OTP script URL saved. Click 'Save & Test' to verify it works.");
+    if (res.error) show(res.error, "bad");
+    else if (otpUrl) show("OTP script URL saved. Click 'Save & Test' to verify it works.");
     else show("No backup method set up (not needed if the automatic method above says Ready).");
   }
 }
@@ -130,11 +189,6 @@ async function testOtp(el = statusEl) {
 }
 
 // --- event handlers ---
-
-document.getElementById("saveLogin").onclick = async () => {
-  await saveLogin();
-  setTimeout(refreshStatus, 500);
-};
 
 document.getElementById("copyScript").onclick = async () => {
   await navigator.clipboard.writeText(appsScript());
@@ -194,30 +248,36 @@ document.getElementById("disconnectManual").onclick = async () => {
 
 // --- automatic inbox-feed method ---
 async function refreshFeedStatus() {
-  const el = document.getElementById("feedStatus");
-  el.className = "status";
-  el.textContent = "Checking which Gmail accounts are signed in…";
+  const el = $("feedStatus");
+  show("Checking…", "", el);
   const res = await chrome.runtime.sendMessage({ type: "feedStatus" });
-  if (res && res.ok && res.college) {
-    el.textContent = "Ready: reading OTPs from " + res.college + ".";
-    el.className = "status ok";
-  } else if (res && res.ok && res.accounts.length) {
-    el.textContent = "Signed in to " + res.accounts.join(", ") +
-      ", but not your @vitapstudent.ac.in account. Sign in to it at mail.google.com (add it as another account).";
-    el.className = "status bad";
-  } else {
-    el.textContent = "Not signed in to Gmail in this browser. Sign in to your @vitapstudent.ac.in account at mail.google.com.";
-    el.className = "status bad";
-  }
+  const college = res && res.ok && res.college;
+  $("gmailSignIn").hidden = !!college;
+  $("testFeed").hidden = !college;
+  if (college) show("Reads it from " + college, "", el);
+  else show("Sign in to your @vitapstudent.ac.in Gmail so it can read the code", "", el);
+  return !!college;
 }
 
-document.getElementById("testFeed").onclick = async () => {
-  await refreshFeedStatus();
-  if (/^Ready/.test(document.getElementById("feedStatus").textContent)) {
-    await testOtp(document.getElementById("feedStatus"));
-  }
+$("testFeed").onclick = async () => {
+  if (await refreshFeedStatus()) await testOtp($("feedStatus"));
 };
+$("gmailSignIn").onclick = () => chrome.tabs.create({ url: "https://mail.google.com/" });
+// Coming back from signing in: look again.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !$("gmailSignIn").hidden) refreshFeedStatus();
+});
 
 // --- init ---
+// #connected / #error in the address = back from Google's sign-in (backup method).
+function readAddress() {
+  if (!$("firstRun").hidden) return $("username").focus();
+  if (location.hash === "#connected" || location.hash === "#error") {
+    $("backupPane").open = true;
+    statusEl.scrollIntoView({ block: "center" });
+  }
+}
+window.addEventListener("hashchange", readAddress);
+
 refreshFeedStatus();
-setupLayout().then(load).then(refreshStatus);
+setupLayout().then(load).then(() => { readAddress(); return refreshStatus(); });

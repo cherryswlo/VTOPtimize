@@ -1,4 +1,4 @@
-// VTOP Auto Login - reads VTOP's built-in 6-character captcha.
+// VTOPtimize - reads VTOP's built-in 6-character captcha.
 // Runs the small neural network in captcha-model.js (trained with tools/captcha-model) in plain
 // JavaScript: a few convolution layers, then CTC decoding. No libraries, no network calls.
 

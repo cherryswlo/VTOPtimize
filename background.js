@@ -1,4 +1,4 @@
-// VTOP Auto Login - background worker.
+// VTOPtimize - background worker.
 // Opens VTOP, connects to Gmail (for OTP), and reads the latest OTP email.
 // OTP methods:
 //   0. Gmail inbox feed (default - no setup, uses the Gmail sign-in already in this browser)
@@ -27,6 +27,17 @@ chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === "install") chrome.runtime.openOptionsPage();
 });
 
+// Opens the settings page, or goes to it if it's already open.
+async function openSettings() {
+  const page = chrome.runtime.getURL("options.html");
+  const [open] = await chrome.tabs.query({ url: page + "*" });
+  if (!open) await chrome.tabs.create({ url: page });
+  else {
+    await chrome.tabs.update(open.id, { active: true });
+    await chrome.windows.update(open.windowId, { focused: true });
+  }
+}
+
 // ---------- messages from the options page and the VTOP page ----------
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -38,6 +49,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     testOtp: () => waitForOtp(Date.now() - 24 * 3600 * 1000, 1),
     getOtpMethod: () => Promise.resolve(getOtpMethodSync()),
     feedStatus: () => feedStatus(),
+    openSettings: () => openSettings(),
+    openVtop: async () => { await chrome.tabs.create({ url: VTOP_START }); },
+    notesFolder: () => setNotesFolder(msg.folder),
+    notesDownloadsSince: () => notesDownloadsSince(msg.since),
   };
   const handler = handlers[msg && msg.type];
   if (!handler) return false;
@@ -72,7 +87,7 @@ async function connectGmail() {
     if (!token) throw new Error("Gmail connection was cancelled.");
     return { connected: true };
   }
-  throw new Error("Click 'Connect Gmail' after setting up the OTP method in settings.");
+  return startManualOAuthConnect();
 }
 
 async function getAccessToken() {
@@ -492,4 +507,50 @@ async function waitForOtp(since, timeoutMs = 120000, vtopTabId) {
   throw lastError || new Error(
     "No OTP email arrived in time. Make sure you're signed in to your college Gmail (mail.google.com) in this browser."
   );
+}
+
+// ---------- "Download all notes": put VTOP's files into folders (download-all.js) ----------
+//
+// download-all.js says which folder the next files belong in ("VTOPtimize/DBMS/Dr X"), then clicks
+// VTOP's own download button. When Chrome asks what to name a file coming from VTOP, we put it in
+// that folder. Kept in session storage because Chrome may put this worker to sleep in between.
+
+const NOTES_WINDOW_MS = 60000; // a download this long after the folder was set still counts
+
+async function setNotesFolder(folder) {
+  await chrome.storage.session.set({ notesFolder: folder ? { folder, at: Date.now() } : null });
+  return {};
+}
+
+async function notesDownloadsSince(since) {
+  const { notesSeen = [] } = await chrome.storage.session.get("notesSeen");
+  return { files: notesSeen.filter((d) => d.at >= since) };
+}
+
+const fromVtop = (item) => /^(blob:)?https:\/\/vtop\.vitap\.ac\.in\//.test(item.finalUrl || item.url || "") ||
+  /^https:\/\/vtop\.vitap\.ac\.in\//.test(item.referrer || "");
+const safeName = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 80) || "_";
+
+if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
+  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    if (!fromVtop(item)) return false;
+    chrome.storage.session.get(["notesFolder", "notesSeen"]).then(({ notesFolder, notesSeen = [] }) => {
+      if (!notesFolder || Date.now() - notesFolder.at > NOTES_WINDOW_MS) return suggest();
+      const folder = notesFolder.folder.split("/").map(safeName).join("/");
+      const name = safeName(item.filename.split(/[\\/]/).pop());
+      suggest({ filename: folder + "/" + name, conflictAction: "uniquify" });
+      notesSeen.push({ at: Date.now(), name });
+      chrome.storage.session.set({ notesSeen: notesSeen.slice(-200) });
+    });
+    return true; // we answer after reading storage
+  });
+} else if (chrome.downloads && chrome.downloads.onCreated) {
+  // Firefox can't rename files, so they land in Downloads as they are. Still count them for the report.
+  chrome.downloads.onCreated.addListener(async (item) => {
+    if (!fromVtop(item)) return;
+    const { notesFolder, notesSeen = [] } = await chrome.storage.session.get(["notesFolder", "notesSeen"]);
+    if (!notesFolder || Date.now() - notesFolder.at > NOTES_WINDOW_MS) return;
+    notesSeen.push({ at: Date.now(), name: (item.filename || item.url).split(/[\\/]/).pop() });
+    chrome.storage.session.set({ notesSeen: notesSeen.slice(-200) });
+  });
 }
