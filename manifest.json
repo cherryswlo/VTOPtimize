@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
-  "name": "VTOP Auto Login (VIT-AP)",
-  "version": "0.2.0",
-  "description": "One click to VTOP: fills your login and solves the captcha.",
-  "permissions": ["storage", "tabs", "identity"],
+  "name": "VTOPtimize (VIT-AP)",
+  "version": "0.4.0",
+  "description": "One click to VTOP, then less clicking inside it: auto login with OTP, breadcrumbs and saved spots, download all notes, search.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "identity",
+    "downloads"
+  ],
   "oauth2": {
     "client_id": "DEVELOPER_FILLS_THIS_IN.apps.googleusercontent.com",
-    "scopes": ["https://www.googleapis.com/auth/gmail.readonly"]
+    "scopes": [
+      "https://www.googleapis.com/auth/gmail.readonly"
+    ]
   },
   "host_permissions": [
     "https://vtop.vitap.ac.in/*",
@@ -18,12 +25,42 @@
     "http://127.0.0.1/*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ]
   },
   "content_scripts": [
     {
-      "matches": ["https://vtop.vitap.ac.in/vtop/*"],
-      "js": ["captcha-model.js", "captcha-solver.js", "content.js"],
+      "matches": [
+        "https://vtop.vitap.ac.in/vtop/*"
+      ],
+      "js": [
+        "captcha-model.js",
+        "captcha-solver.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://vtop.vitap.ac.in/vtop/content*"
+      ],
+      "js": [
+        "page-bridge.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://vtop.vitap.ac.in/vtop/content*"
+      ],
+      "js": [
+        "breadcrumbs.js",
+        "search.js",
+        "download-all.js"
+      ],
       "run_at": "document_idle"
     }
   ],
@@ -32,7 +69,9 @@
   },
   "commands": {
     "_execute_action": {
-      "suggested_key": { "default": "Alt+Shift+V" },
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      },
       "description": "Open VTOP and log in"
     }
   },
@@ -41,6 +80,8 @@
     "open_in_tab": true
   },
   "browser_specific_settings": {
-    "gecko": { "id": "vtop-auto-login@local" }
+    "gecko": {
+      "id": "vtop-auto-login@local"
+    }
   }
 }

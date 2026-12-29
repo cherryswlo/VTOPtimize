@@ -1,0 +1,155 @@
+<!doctype html>
+<!-- Pretend VTOP (see server.py). Shapes copied from what live VTOP showed; all names and ids are made up. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Pretend VTOP</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; display: flex; }
+  nav { width: 190px; min-height: 100vh; background: #1f3a5f; padding: 10px; }
+  nav a { display: block; color: #fff; padding: 6px; text-decoration: none; }
+  main { flex: 1; padding: 12px; }
+  #page-wrapper { border: 1px dashed #aaa; padding: 12px; min-height: 300px; }
+  table { border-collapse: collapse; margin: 8px 0; } td, th { border: 1px solid #ccc; padding: 4px 8px; }
+  select { margin: 4px 8px 4px 0; }
+  .testkit { font-size: 12px; color: #555; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<nav>
+  <a class="systemMainMenu" data-url="academics/common/StudentCoursePage" href="javascript:void(0);">Course Page</a>
+  <a class="systemMainMenu" data-url="academics/common/StudentTimeTable" href="javascript:void(0);">Time Table</a>
+  <a class="systemMainMenu" data-url="academics/common/StudentAttendance" href="javascript:void(0);">Class Attendance</a>
+  <a class="systemMainMenu" data-url="examinations/StudentMarkView" href="javascript:void(0);">Marks</a>
+  <a class="systemMainMenu" data-url="examinations/examGradeView/StudentGradeHistory" href="javascript:void(0);">Grade History</a>
+  <a class="systemMainMenu" data-url="finance/Payments" href="javascript:void(0);">Fees Payment</a>
+  <a class="systemMainMenu" data-url="hostels/student/Leave" href="javascript:void(0);">Leave Request</a>
+</nav>
+<main>
+  <div class="testkit">
+    Test kit:
+    <button onclick="localStorage.clear(); sessionStorage.clear(); location.href='/vtop/content'">Forget everything</button>
+    <button onclick="sessionStorage.setItem('val_submittedAt', Date.now()); location.href='/vtop/content?login=1'">Pretend I just logged in</button>
+    <label><input type="checkbox" id="slow"> slow VTOP</label>
+    <label><input type="checkbox" id="loggedOut"> pretend session expired</label>
+    downloads: <span id="dlCount">0</span>
+  </div>
+  <div id="page-wrapper"><h3>Welcome to pretend VTOP</h3></div>
+</main>
+
+<script>
+// ---------- Fake extension APIs (what Chrome gives the real extension) ----------
+window.__downloads = [];
+window.__folder = "";
+window.chrome = {
+  storage: { local: {
+    get: async (k) => ({ [k]: JSON.parse(localStorage.getItem("mock_" + k) || "null") || undefined }),
+    set: async (o) => { for (const k in o) localStorage.setItem("mock_" + k, JSON.stringify(o[k])); },
+  } },
+  runtime: {
+    getManifest: () => ({ version: "mock" }),
+    sendMessage: async (msg) => {
+      if (msg.type === "notesFolder") { window.__folder = msg.folder; return { ok: true }; }
+      if (msg.type === "notesDownloadsSince") return { ok: true, files: __downloads.filter((d) => d.at >= msg.since) };
+      if (msg.type === "openSettings") { window.__openedSettings = true; return { ok: true }; }
+      return { ok: false };
+    },
+  },
+};
+
+// ---------- Pretend data ----------
+const SEMS = [["AP2026272", "Fall Semester 2026-27"], ["AP2025265", "Winter Semester 2025-26"]];
+const COURSES = {
+  AP2026272: [["AP2026272CSE3001", "CSE3001 - Database Management Systems - Embedded Theory"],
+              ["AP2026272CSE3003", "CSE3003 - Operating Systems - Embedded Theory"],
+              ["AP2026272MAT2002", "MAT2002 - Probability and Statistics - Theory Only"]],
+  AP2025265: [["AP2025265CSE2001", "CSE2001 - Data Structures and Algorithms - Embedded Theory"]],
+};
+const SLOTS = [["D1", "D1+TD1"], ["E1", "E1+TE1"]];
+const TEACHERS = [["70123", "70123 - ASHA EXAMPLE - SCOPE"], ["70456", "70456 - VIKRAM SAMPLE - SCOPE"]];
+// Every class: one per course × slot × teacher. Class id = semester id + 6 digits.
+const CLASSES = [];
+let n = 300;
+for (const [sem] of SEMS) for (const [cv, cl] of COURSES[sem]) for (const [sv, sl] of SLOTS) for (const [fid, fl] of TEACHERS)
+  CLASSES.push({ sem, course: cv, courseLabel: cl, slot: sv, slotLabel: sl, fac: fid, facLabel: fl, classId: sem + "000" + (n++) });
+// "Your" classes (what the timetable shows): first slot + first teacher, except OS where it's the second teacher.
+const MINE = CLASSES.filter((c) => c.slot === "D1" && (c.course.endsWith("3003") ? c.fac === "70456" : c.fac === "70123"));
+// Probability's teacher hasn't posted anything.
+const EMPTY = (c) => c.course.endsWith("MAT2002");
+
+const wrap = document.getElementById("page-wrapper");
+const delay = () => (document.getElementById("slow").checked ? 1500 : 150);
+const later = (fn) => setTimeout(() => {
+  if (document.getElementById("loggedOut").checked) { wrap.innerHTML = "<h3>Session expired. Please log in again.</h3>"; return; }
+  fn();
+}, delay());
+const opt = (v, l) => `<option value="${v}">${l}</option>`;
+
+// ---------- Pages ----------
+function coursePage(keepSem) {
+  // VTOP defines the View function (scrambled name) only once Course Page is opened.
+  window.xQ9z_k2 = (sem, fac, classId) => later(() => materials(CLASSES.find((c) => c.classId === classId && c.fac === fac)));
+  wrap.innerHTML = `<h3>Course Page</h3>
+    <select id="semesterSubId">${opt("", "-- Choose Semester --")}${SEMS.map(([v, l]) => opt(v, l)).join("")}</select>
+    <div id="rest"></div>`;
+  const sem = document.getElementById("semesterSubId");
+  sem.onchange = () => later(() => courseStep(sem.value));
+  if (keepSem) { sem.value = keepSem; courseStep(keepSem); }
+}
+function courseStep(semId) {
+  const rest = document.getElementById("rest");
+  // Rebuilt from scratch every time, like VTOP does.
+  rest.innerHTML = `<select id="courseCode">${opt("", "-- Choose Course --")}${(COURSES[semId] || []).map(([v, l]) => opt(v, l)).join("")}</select>
+    <select id="slotId">${opt("", "-- Choose Slot --")}</select><div id="classes"></div>`;
+  const course = document.getElementById("courseCode");
+  course.onchange = () => later(() => {
+    const slot = document.getElementById("slotId");
+    slot.outerHTML = `<select id="slotId">${opt("", "-- Choose Slot --")}${SLOTS.map(([v, l]) => opt(v, l)).join("")}</select>`;
+    const s = document.getElementById("slotId");
+    s.onchange = () => later(() => classTable(semId, course.value, s.value));
+    classTable(semId, course.value, "");
+  });
+}
+function classTable(sem, course, slot) {
+  const rows = CLASSES.filter((c) => c.sem === sem && c.course === course && (!slot || c.slot === slot));
+  document.getElementById("classes").innerHTML = `<table><tr><th>Sl.No</th><th>Class Id</th><th>Slot</th><th>Faculty</th><th>Action</th></tr>
+    ${rows.map((c, i) => `<tr><td>${i + 1}</td><td>${c.classId}</td><td>${c.slotLabel.replace("+", "/")}</td><td>${c.facLabel}</td>
+      <td><button onclick="javascript: xQ9z_k2('${c.sem}','${c.fac}','${c.classId}');">View</button></td></tr>`).join("")}</table>`;
+}
+function materials(c) {
+  const [code, title, type] = c.courseLabel.split(" - ");
+  wrap.innerHTML = `<h3>Course Materials</h3>
+    <table><tr><th>Course Code</th><th>Course Title</th><th>Course Type</th><th>Class Id</th><th>Slot</th><th>Faculty</th></tr>
+      <tr><td>${code}</td><td>${title}</td><td>${type}</td><td>${c.classId}</td><td>${c.slotLabel}</td><td>${c.facLabel}</td></tr></table>
+    ${EMPTY(c) ? "<p>No materials uploaded.</p>" : `<table><tr><th>Date</th><th>Topic</th><th>Reference Material</th></tr>
+      <tr><td>01-08-2026</td><td>Introduction</td><td><a href="javascript:void(0)">Material 1</a></td></tr></table>
+      <button id="dlAll">Download ALL Materials</button>`}
+    <button onclick="coursePage('${c.sem}')">Go Back</button>`;
+  const b = document.getElementById("dlAll");
+  if (b) b.onclick = () => setTimeout(() => {
+    __downloads.push({ at: Date.now(), name: code + "_materials.zip", folder: __folder });
+    document.getElementById("dlCount").textContent = __downloads.length + " (last into " + __folder + ")";
+    console.log("[mock] download", __folder);
+  }, 700);
+}
+function timeTable() {
+  wrap.innerHTML = `<h3>Time Table</h3><select id="semesterSubId">${opt("", "-- Choose Semester --")}${SEMS.map(([v, l]) => opt(v, l)).join("")}</select><div id="tt"></div>`;
+  const s = document.getElementById("semesterSubId");
+  s.onchange = () => later(() => {
+    document.getElementById("tt").innerHTML = `<table><tr><th>Course</th><th>Class Nbr</th><th>Slot - Venue</th><th>Faculty</th></tr>
+      ${MINE.filter((c) => c.sem === s.value).map((c) => `<tr><td>${c.courseLabel}</td><td>${c.classId}</td><td>${c.slotLabel} - AB1 201</td><td>${c.facLabel}</td></tr>`).join("")}</table>`;
+  });
+}
+document.querySelectorAll("a.systemMainMenu").forEach((a) => a.addEventListener("click", () => later(() => {
+  const url = a.dataset.url;
+  if (url.endsWith("StudentCoursePage")) coursePage();
+  else if (url.endsWith("StudentTimeTable")) timeTable();
+  else wrap.innerHTML = `<h3>${a.textContent}</h3><p>(pretend page)</p>`;
+})));
+</script>
+<script src="/page-bridge.js"></script>
+<script src="/breadcrumbs.js"></script>
+<script src="/search.js"></script>
+<script src="/download-all.js"></script>
+</body>
+</html>
